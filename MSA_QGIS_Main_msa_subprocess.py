@@ -35,6 +35,7 @@ import sqlite3
 from os import path
 from pickle import load
 from multiprocessing import Process
+from multiprocessing.connection import wait
 from re import split
 import csv
 from math import sqrt
@@ -51,72 +52,80 @@ def checkInput():
     """Checks whether the input received from MSA_QGIS.py via stdin is safe and functional.
     If not, the programme (subprocess) will quit."""
     count = 1
+    n_of_cpus = 1
     for line in sys.stdin:
+        value = line.rstrip('\r\n')
         if count == 1:
-            if path.isdir(line[:-1]):
-                save_directory = line[:-1]
+            if path.isdir(value):
+                save_directory = value
                 count += 1
             else:
                 sys.exit("Error in subprocess, save directory not correct")
         elif count == 2:
-            if line[:-1] == "0":
-                from_basemap = line[:-1]
+            if value == "0":
+                from_basemap = value
                 count +=1
             else:
-                if path.exists(line[:-1]):
-                    from_basemap = line[:-1]
+                if path.exists(value):
+                    from_basemap = value
                     count+=1
                 else:
                     sys.exit("Error in subprocess, basemap file does not exist")
         elif count == 3:
-            run_type = line[:-1]
+            run_type = value
             count +=1
         elif count == 4:
-            number_of_iters = line[:-1]
+            number_of_iters = value
             count +=1
         elif count == 5:
-            spacing = line[:-1]
+            spacing = value
             count += 1
         elif count == 6:
-            windrose = line[:-1]
+            windrose = value
             count+=1
         elif count == 7:
-            likelihood_threshold = line[:-1]
+            likelihood_threshold = value
             count += 1
         elif count == 8:
-            cumulative_likelihood_threshold = line[:-1]
+            cumulative_likelihood_threshold = value
             count+=1
         elif count == 9:
-            fit_formula = line[:-1]
+            fit_formula = value
             count +=1
         elif count == 10:
-            keep_fitted = line[:-1]
+            keep_fitted = value
             count +=1
         elif count == 11:
-            keep_two = line[:-1]
+            keep_two = value
             count +=1
         elif count == 12:
-            number_of_entries = int(line[:-1])
+            number_of_entries = int(value)
             count +=1
         elif count == 13:
-            nested = line[:-1]
+            nested = value
             count +=1
         elif count == 14:
-            n_of_sites = int(line[:-1])
+            n_of_sites = int(value)
             count +=1
         elif count == 15:
-            n_of_taxa = int(line[:-1])
+            n_of_taxa = int(value)
             count +=1
         elif count == 16:
-            n_of_vegcom = int(line[:-1])
+            n_of_vegcom = int(value)
             count +=1
         elif count == 17:
-            random_seed = int(line[:-1])
+            random_seed = int(value)
             count +=1
-        else:
-             make_csv_maps = line
+        elif count == 18:
+            make_csv_maps = value
+            count +=1
+        elif count == 19:
+            n_of_cpus = int(value)
+            if n_of_cpus < 1:
+                sys.exit("Error in subprocess, number of CPUs must be at least 1")
+            count +=1
 
-    return save_directory, from_basemap, run_type, number_of_iters, spacing, windrose, [likelihood_threshold, cumulative_likelihood_threshold, fit_formula, keep_fitted, keep_two], number_of_entries, nested, n_of_sites, n_of_taxa, n_of_vegcom, random_seed, make_csv_maps
+    return save_directory, from_basemap, run_type, number_of_iters, spacing, windrose, [likelihood_threshold, cumulative_likelihood_threshold, fit_formula, keep_fitted, keep_two], number_of_entries, nested, n_of_sites, n_of_taxa, n_of_vegcom, random_seed, make_csv_maps, n_of_cpus
 
 def loadFiles(save_directory):
     """Loads the files required for running the MSA.
@@ -199,7 +208,7 @@ def prepareMSA(dict_rule_tree):
     scenario_dict= dict(sorted(scenario_dict.items()))
     return scenario_dict
 
-def setupMSA(dict_rule_tree, dict_nest_rule, spacing, save_directory, file_name,windrose, fit_stats,number_of_entries, nested,n_of_sites, n_of_taxa, n_of_vegcom, run_type,random_seed,make_csv_maps):
+def setupMSA(dict_rule_tree, dict_nest_rule, spacing, save_directory, file_name,windrose, fit_stats,number_of_entries, nested,n_of_sites, n_of_taxa, n_of_vegcom, run_type,random_seed,make_csv_maps, number_of_iters=None, n_of_cpus=1):
     """ Sets up the multiprocessing environment for the various iterations of the MSA.
 
     :param spacing: resolution of the vector point grid
@@ -215,7 +224,18 @@ def setupMSA(dict_rule_tree, dict_nest_rule, spacing, save_directory, file_name,
     :type dict_rule_tree: dict
 
     :param file_name: file name and extension of the file that contains either the basemap or point-sampled map, (depending on which exists)
-    :type file_name: str"""
+    :type file_name: str
+
+    :param number_of_iters: total number of iterations to execute (defaults to module-level number_of_iters if omitted)
+    :type number_of_iters: int or str or None
+
+    :param n_of_cpus: maximum number of iteration processes to run concurrently
+    :type n_of_cpus: int"""
+    if number_of_iters is None:
+        number_of_iters = globals().get("number_of_iters", 0)
+    total_iters = int(number_of_iters)
+    max_workers = max(1, int(n_of_cpus))
+
     # Create an output file
     output_conn = sqlite3.connect(path.join(save_directory, 'MSA_output.sqlite'))
     conn = sqlite3.connect(path.join(save_directory, file_name))
@@ -223,11 +243,10 @@ def setupMSA(dict_rule_tree, dict_nest_rule, spacing, save_directory, file_name,
     conn.close()
     output_conn.close()
 
-    # Run the multiple runs.
+    # Run the multiple runs, bounding the number of simultaneously active processes.
     scenario_dict = prepareMSA(dict_rule_tree)
-    process_list = []
-    #TODO hard-code limit iterations by number of cores and/or RAM available?
-    for iteration in range(1, int(number_of_iters) + 1):
+    active_processes = []
+    for iteration in range(1, total_iters + 1):
         random_seed = random_seed + iteration
         process = Process(target=runMSA,
                           args=(
@@ -235,12 +254,23 @@ def setupMSA(dict_rule_tree, dict_nest_rule, spacing, save_directory, file_name,
                               dict_nest_rule,
                               dict_rule_tree, file_name, windrose, fit_stats,number_of_entries, nested,n_of_sites,
                               n_of_taxa, n_of_vegcom, run_type, random_seed, make_csv_maps))
-        process_list.append(process)
-
-    for process in process_list:
         process.start()
+        active_processes.append(process)
 
-    for process in process_list:
+        while len(active_processes) >= max_workers:
+            if all(hasattr(p, "sentinel") for p in active_processes):
+                ready = set(wait([p.sentinel for p in active_processes]))
+                still_active = []
+                for p in active_processes:
+                    if p.sentinel in ready or not p.is_alive():
+                        p.join()
+                    else:
+                        still_active.append(p)
+                active_processes = still_active
+            else:
+                active_processes.pop(0).join()
+
+    for process in active_processes:
         process.join()
 
     # Save important tables
@@ -1345,7 +1375,7 @@ def calculateFit(map_name,n_of_sites, n_of_taxa, conn, cursor, fit_stats):
 if __name__ == "__main__":
     ##Main code
     # check if save input is correct. If not will automatically error and quit
-    save_directory, from_basemap, run_type, number_of_iters, spacing, windrose, fit_stats,number_of_entries, nested, n_of_sites, n_of_taxa, n_of_vegcom, random_seed, make_csv_maps = checkInput()
+    save_directory, from_basemap, run_type, number_of_iters, spacing, windrose, fit_stats,number_of_entries, nested, n_of_sites, n_of_taxa, n_of_vegcom, random_seed, make_csv_maps, n_of_cpus = checkInput()
     # Open pickled files
     dict_nest_rule, dict_rule_tree = loadFiles(save_directory)
     # Create the basemap if necessary
@@ -1359,7 +1389,7 @@ if __name__ == "__main__":
             if run_type == "1":
                 sys.exit("Error in subprocess, run_type = 2 (make only basemap), but no entries in rule tree were designated as base group")
             else: #Carry on to do a full MSA, but start from point_sampled_map
-                setupMSA(dict_rule_tree,dict_nest_rule, spacing,save_directory, "temp_file_sql_input.sqlite", windrose, fit_stats,number_of_entries, nested, n_of_sites, n_of_taxa, n_of_vegcom, run_type, random_seed,make_csv_maps)
+                setupMSA(dict_rule_tree,dict_nest_rule, spacing,save_directory, "temp_file_sql_input.sqlite", windrose, fit_stats,number_of_entries, nested, n_of_sites, n_of_taxa, n_of_vegcom, run_type, random_seed,make_csv_maps, number_of_iters=number_of_iters, n_of_cpus=n_of_cpus)
         else: #some entries were designated as basegroup
              if run_type == "1" or run_type == "2" or run_type == "3":
                  # Create the basemap
@@ -1374,14 +1404,14 @@ if __name__ == "__main__":
                      #basemap is saved as part of makeBasemap, move on to end subprocess
                      pass
                  elif run_type == "2" or run_type == "3": #continue with full MSA
-                     setupMSA(dict_rule_tree,dict_nest_rule, spacing,save_directory, "output_basemap.sqlite", windrose, fit_stats, number_of_entries, nested,n_of_sites, n_of_taxa, n_of_vegcom,run_type,random_seed,make_csv_maps)
+                     setupMSA(dict_rule_tree,dict_nest_rule, spacing,save_directory, "output_basemap.sqlite", windrose, fit_stats, number_of_entries, nested,n_of_sites, n_of_taxa, n_of_vegcom,run_type,random_seed,make_csv_maps, number_of_iters=number_of_iters, n_of_cpus=n_of_cpus)
              else: # Some error occurred in setting up the run, this code should not be reached
                  sys.exit(f"Error in subprocess, run_type is incorrect, \n run_type = {run_type}")
     else: #A basemap exists
         if run_type == "1":
             sys.exit(f"Error in subprocess, run_type is make basemap, but a basemap already exists. Quitting run")
         elif run_type == "2" or run_type == "3":
-            setupMSA(dict_rule_tree,dict_nest_rule, spacing,save_directory, "temp_file_sql_input.sqlite", windrose, fit_stats, number_of_entries, nested,n_of_sites, n_of_taxa, n_of_vegcom, run_type,random_seed,make_csv_maps)
+            setupMSA(dict_rule_tree,dict_nest_rule, spacing,save_directory, "temp_file_sql_input.sqlite", windrose, fit_stats, number_of_entries, nested,n_of_sites, n_of_taxa, n_of_vegcom, run_type,random_seed,make_csv_maps, number_of_iters=number_of_iters, n_of_cpus=n_of_cpus)
         else:
             sys.exit(f"Error in subprocess, run_type is incorrect for full run, \n run_type = {run_type}")
 

@@ -1723,7 +1723,8 @@ class MsaQgis:
                           f"{self.dlg.doubleSpinBox_cumulFit.value()}\n{self.dlg.comboBox_fit.currentText()}\n"
                           f"{self.dlg.radioButton_keepFitted.isChecked()}\n{self.dlg.radioButton_keepTwo.isChecked()}\n"
                           f"{number_of_entries}\n{self.dlg.radioButton_nestedMap.isChecked()}\n"
-                          f"{n_of_sites}\n{n_of_taxa}\n{n_of_vegcom}\n{self.dlg.spinBox_randomSeed.value()}\n{make_csv_maps}")
+                          f"{n_of_sites}\n{n_of_taxa}\n{n_of_vegcom}\n{self.dlg.spinBox_randomSeed.value()}\n"
+                          f"{make_csv_maps}\n{self.dlg.spinBox_nOfCpus.value()}")
                 running_msa.stdin.flush()
                 running_msa.stdin.close()
                 for line in running_msa.stdout:

@@ -1244,6 +1244,8 @@ class MsaQgisDialog(QtWidgets.QDialog, FORM_CLASS):
 
             n_of_iter = self.spinBox_iter.value()
             writer.writerow(['n of iterations',  n_of_iter])
+            n_of_cpus = self.spinBox_nOfCpus.value()
+            writer.writerow(['n of cpus', n_of_cpus])
             #model parameters
             dispersal_model = self.comboBox_dispModel.currentText()
             atmostpheric_constant = self.doubleSpin_turbConstant.value()
@@ -1404,6 +1406,8 @@ class MsaQgisDialog(QtWidgets.QDialog, FORM_CLASS):
                         self.spinBox_resolution.setValue(int(row[2]))
                 elif row[0] == 'n of iterations':
                     self.spinBox_iter.setValue(int(row[1]))
+                elif row[0] == 'n of cpus':
+                    self.spinBox_nOfCpus.setValue(int(row[1]))
                 elif row[0] == 'dispersal model':
                     self.comboBox_dispModel.setCurrentText(row[1])
                 elif row[0] == 'field':
